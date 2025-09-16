@@ -1,0 +1,561 @@
+# -*- coding: utf-8 -*-
+import customtkinter as ctk
+import re
+import pyautogui
+import time
+import cv2
+import easyocr
+import numpy as np
+from math import ceil, hypot
+import pyperclip
+import pygetwindow as gw
+import requests
+from datetime import datetime
+from pynput import mouse
+
+pyautogui.FAILSAFE = False
+
+# === CONFIG ===
+reader = easyocr.Reader(['en'], gpu=False)
+screen_width, screen_height = pyautogui.size()
+
+get_to_menu = [
+    (int(0.85*screen_width), int(0.955*screen_height)),
+    (int(0.8*screen_width), int(0.12*screen_height)),
+    (int(0.53*screen_width), int(0.49*screen_height))
+]
+
+screenshot_powers_frame = (int(0.45*screen_width), int(0.5757*screen_height),
+                           int(0.67*screen_width), int(0.7639*screen_height))
+screenshot_powers_first_frame = (int(0.45*screen_width), int(0.5097*screen_height),
+                                 int(0.67*screen_width), int(0.5549*screen_height))
+screenshot_powers_last_frame = (int(0.45*screen_width), int(0.7854*screen_height),
+                                int(0.67*screen_width), int(0.8375*screen_height))
+
+screenshot_frame = (int(0.45*screen_width), int(0.5757*screen_height),
+                    int(0.77*screen_width), int(0.7639*screen_height))
+screenshot_first_frame = (int(0.45*screen_width), int(0.5097*screen_height),
+                          int(0.77*screen_width), int(0.5549*screen_height))
+screenshot_last_frame = (int(0.45*screen_width), int(0.7854*screen_height),
+                         int(0.77*screen_width), int(0.8375*screen_height))
+
+screenshot_power_frame = (int(0.136*screen_width), int(0.618*screen_height),
+                          int(0.2914*screen_width), int(0.654*screen_height))
+screenshot_territory_frame = (int(0.25*screen_width), int(0.681*screen_height),
+                              int(0.3168*screen_width), int(0.718*screen_height))
+screenshot_gifts_level_frame = (int(0.25*screen_width), int(0.718*screen_height),
+                                int(0.3168*screen_width), int(0.755*screen_height))
+screenshot_members_nb_frame = (int(0.25*screen_width), int(0.755*screen_height),
+                               int(0.3168*screen_width), int(0.785*screen_height))
+
+scroll_on_frame = (int(0.57*screen_width), int(0.74305555*screen_height),
+                   int(0.57*screen_width), int(0.425*screen_height))
+
+click_on_personal_power = (int(0.27*screen_width), int(0.43*screen_height))
+click_on_personal_merits = (int(0.27*screen_width), int(0.5236*screen_height))
+click_on_alliance_donation = (int(0.27*screen_width), int(0.61666*screen_height))
+click_on_build_time = (int(0.27*screen_width), int(0.7118*screen_height))
+click_on_alliance_help = (int(0.27*screen_width), int(0.8645833*screen_height))
+
+debug_info = "DEBUG INFO CONTENT\n"
+
+ctk.set_appearance_mode("System")  # "Dark" or "Light"
+ctk.set_default_color_theme("blue")
+
+stop_flag = False
+stop_flag2 = False
+start_pos = None
+server_url_base = "https://nwt-stats-tracker-website.onrender.com/"
+client_id = "Skyheart v0.1"
+members = {}
+
+
+def add_metric(lst, key):
+    for name, val in lst:
+        members.setdefault(name, {})[key] = val
+
+
+class App(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title("NWT Stats Tracker")
+        self.geometry("1000x300")
+
+        # Titre
+        ctk.CTkLabel(self, text="Guild Stats Tracker — by Skyheart",
+                     font=("Helvetica", 18)).pack(pady=(10, 5))
+
+        ctrl_frame = ctk.CTkFrame(self)
+        ctrl_frame.pack(pady=(20, 10))
+
+        # Boutons
+        ctk.CTkButton(ctrl_frame, text="Start",
+                      command=self.start_ocr).pack(side="left", padx=(0, 10))
+        ctk.CTkButton(ctrl_frame, text="Quit",
+                      command=self.destroy).pack(side="left")
+
+        # Zone de texte pour les résultats
+        self.status_label = ctk.CTkLabel(
+            self,
+            text=(
+                "Press 'Start' to scan. Dont move your mouse for the entire process (about 2 minutes long). "
+                "If you wish to stop, just move your mouse.\n\n"
+                "Appuie sur 'Start' pour scan. Ne bouges pas la souris pendant toute la durée de l'analyse "
+                "(environ 2 minutes). Pour interrompre l'analyse, bouges simplement la souris.\n\n"
+                "Presione 'Start' para escanear. No mueva el ratón durante todo el proceso "
+                "(aproximadamente 2 minutos). Si desea detenerlo, simplemente mueva el ratón.\n\n"
+                "Nhấn 'Start' để quét. Không di chuyển chuột trong toàn bộ quá trình (khoảng 2 phút). "
+                "Nếu bạn muốn dừng, chỉ cần di chuyển chuột.\n\n"
+                "Нажмите 'Start' для сканирования. Не двигайте мышью в течение всего процесса "
+                "(длится около 2 минут). Если вы хотите остановиться, просто двигайте мышью."
+            )
+        )
+        self.status_label.pack(pady=(10, 0))
+
+    def focus_game(self, partial_title, timeout=5.0):
+        """Try to find and activate any window whose title contains partial_title.
+        Returns True if successful."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            wins = gw.getWindowsWithTitle(partial_title)
+            if wins:
+                win = wins[0]
+                try:
+                    win.activate()
+                    return True
+                except Exception:
+                    pass
+            time.sleep(0.2)
+        return False
+
+    def start_ocr(self):
+        global debug_info, start_pos, stop_flag, stop_flag2, client_id
+        debug_info += "Check connection...\n"
+        server_url = server_url_base + "api/check_connection.php"
+        print(server_url)
+
+        try:
+            resp = requests.post(server_url, json={"client": client_id}, timeout=5)
+            resp.raise_for_status()
+        except requests.exceptions.Timeout:
+            self.status_label.configure(text="Could not contact server (timed out).")
+            debug_info += "Could not contact server (timed out)."
+            pyperclip.copy(f"*******************\n* Debug *\n*******************\n{debug_info}\n\nEnd !")
+            return
+        except requests.exceptions.ConnectionError:
+            self.status_label.configure(text="Could not connect to server.")
+            debug_info += "Could not connect to server."
+            pyperclip.copy(f"*******************\n* Debug *\n*******************\n{debug_info}\n\nEnd !")
+            return
+        except requests.exceptions.HTTPError as e:
+            self.status_label.configure(
+                text=f"Server returned {e.response.status_code}: {e.response.text}")
+            debug_info += f"Server returned {e.response.status_code}: {e.response.text}"
+            pyperclip.copy(f"*******************\n* Debug *\n*******************\n{debug_info}\n\nEnd !")
+            return
+        except Exception as e:
+            self.status_label.configure(text=f"Unexpected error:\n{e}")
+            debug_info += f"Unexpected error:\n{e}"
+            pyperclip.copy(f"*******************\n* Debug *\n*******************\n{debug_info}\n\nEnd !")
+            return
+
+        if resp.status_code == 201:
+            debug_info += "Connection successful !\n"
+        else:
+            self.status_label.configure(text=f"Server responded {resp.status_code}: {resp.text}")
+            debug_info += f"Server responded {resp.status_code}: {resp.text}"
+            pyperclip.copy(f"*******************\n* Debug *\n*******************\n{debug_info}\n\nEnd !")
+            return
+
+        debug_info += "Starting the scan...\n"
+        time.sleep(0.3)
+        stop_flag = False
+        stop_flag2 = False
+        start_pos = None
+        listener = mouse.Listener(on_move=on_move)
+        listener.start()
+
+        ok = self.focus_game("Call Of Dragons")
+        if not ok:
+            self.status_label.configure(
+                text="⚠️ Could not find game window ! Contact Skyheart on discord if the problem persists")
+            debug_info += "Starting the scan...\n"
+            pyperclip.copy(f"*******************\n* Debug *\n*******************\n{debug_info}\n\nEnd !")
+            self.focus_game("NWT Stats Tracker")
+            listener.stop()
+            return
+
+        self.status_label.configure(text="Scanning in progress...")
+        self.update_idletasks()
+
+        try:
+            main()
+            if stop_flag:
+                pyperclip.copy(
+                    "*******************\n* Mouse mouved *\n*******************\n\n"
+                    "*******************\n* Debug *\n*******************\n"
+                    f"{debug_info}\n\nEnd !"
+                )
+                self.status_label.configure(
+                    text="You moved your mouse during the scan. If the problem persists, some debug informations have been pasted in your clipboard. Send them to Skyheart !\n")
+                self.focus_game("NWT Stats Tracker")
+                listener.stop()
+                return
+
+            if stop_flag2:
+                pyperclip.copy(
+                    "*******************\n* Debug *\n*******************\n"
+                    f"{debug_info}\n\nEnd !"
+                )
+                self.status_label.configure(
+                    text="Couldnt send the informations to the server. If the problem persists, some debug informations have been pasted in your clipboard. Send them to Skyheart !\n")
+                self.focus_game("NWT Stats Tracker")
+                listener.stop()
+                return
+
+        except Exception as e:
+            self.status_label.configure(
+                text="The following error, and some debug informations have been pasted in your clipboard. "
+                     "Send them to Skyheart is the problem persists !\n\n⚠️ Error: {e}")
+            debug_info += f"An exception occured : {e}\n"
+            pyperclip.copy(
+                "*******************\n* Error *\n*******************\n"
+                f"{e}\n\n*******************\n* Debug *\n*******************\n"
+                f"{debug_info}\n\nEnd !"
+            )
+            self.focus_game("NWT Stats Tracker")
+            listener.stop()
+            return
+
+        listener.stop()
+        debug_info += "Everything worked (I hope so at least)\n"
+        pyperclip.copy(
+            "*******************\n* Debug *\n*******************\n"
+            f"{debug_info}\n\nEnd !"
+        )
+        self.status_label.configure(
+            text="Information send to server !! Thanks for your help !\n\n"
+                 "If you cant see the change on the website, reach out to Skyheart on discord with the debug information which are on your clipboard.")
+        self.focus_game("NWT Stats Tracker")
+
+
+def on_move(x, y):
+    global stop_flag, start_pos, debug_info
+    if start_pos is None:
+        start_pos = (x, y)
+        return
+    dx = x - start_pos[0]
+    dy = y - start_pos[1]
+    distance = hypot(dx, dy)
+    if distance >= 30 and not stop_flag:
+        stop_flag = True
+        debug_info += f"Mouse moved by {distance} pixels, stopping the scan.\n"
+
+
+def drag_scroll(start_x, start_y, end_x, end_y, steps=3):
+    dx = (end_x - start_x) / steps
+    dy = (end_y - start_y) / steps
+    pyautogui.moveTo(start_x, start_y)
+    pyautogui.mouseDown()
+    for i in range(1, steps + 1):
+        nx = start_x + dx * i
+        ny = start_y + dy * i
+        pyautogui.moveTo(nx, ny)
+        time.sleep(0.3)
+    pyautogui.mouseUp()
+
+
+def capture_screen(frame):
+    x, y, width, height = frame[0], frame[1], frame[2] - frame[0], frame[3] - frame[1]
+    screenshot = pyautogui.screenshot(region=(x, y, width, height))
+    img = np.array(screenshot)
+    img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+    return img
+
+
+def preprocess_image(img, treshold=160):
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    _, binary = cv2.threshold(gray, treshold, 255, cv2.THRESH_BINARY)
+    return binary
+
+
+def ocr_image(img, number=False):
+    if number:
+        return reader.readtext(img, detail=0, decoder='beamsearch',
+                               beamWidth=10, allowlist='0123456789,')
+    else:
+        return reader.readtext(img, detail=0)
+
+
+def click_on(x, y):
+    pyautogui.click(x, y)
+
+
+def scroll_trough_members(members_nb, frame, first_frame, last_frame, powers):
+    global debug_info, start_pos, stop_flag
+    if powers:
+        a, b = int(screen_width * 0.14), int(screen_width * 0.3)
+    else:
+        a, b = int(screen_width * 0.2), int(screen_width * 0.4)
+
+    result = []
+    dx = (scroll_on_frame[2] - scroll_on_frame[0]) / 3
+    dy = (scroll_on_frame[3] - scroll_on_frame[1]) / 3
+
+    img = capture_screen(first_frame)
+    debug_info += "Take first screenshot. "
+    processed_img = preprocess_image(img)
+    debug_info += "Preprocess first screenshot. "
+    temp = ocr_image(processed_img[0:int(screen_height * 0.05), a:b], True)
+    debug_info += f"OCR first screenshot : {temp}."
+    if temp == []:
+        result.append(
+            (ocr_image(processed_img[0:int(screen_height * 0.05), 0:int(screen_width * 0.14)])[0], 0))
+    else:
+        result.append(
+            (ocr_image(processed_img[0:int(screen_height * 0.05), 0:int(screen_width * 0.14)])[0],
+             int(temp[0].replace(",", ""))))
+
+    time_temp = time.time()
+    debug_info += f"Loop = {ceil((members_nb - 1) / 3) - 1}.\n"
+    for loop in range(ceil((members_nb - 1) / 3) - 1):
+        if stop_flag:
+            return
+        debug_info += f"--------------------\nLoop {loop}.\n"
+        img = capture_screen(frame)
+        debug_info += "Take screenshot. "
+        processed_img = preprocess_image(img)
+        debug_info += "Preprocess screenshot.\n"
+        temp = ocr_image(processed_img[0:int(screen_height * 0.05), a:b], True)
+        debug_info += f"OCR screenshot 1 : {temp}.\n"
+        if temp == []:
+            result.append(
+                (ocr_image(processed_img[0:int(screen_height * 0.05), 0:int(screen_width * 0.14)])[0], 0))
+        else:
+            result.append(
+                (ocr_image(processed_img[0:int(screen_height * 0.05), 0:int(screen_width * 0.14)])[0],
+                 int(temp[0].replace(",", ""))))
+
+        temp = ocr_image(processed_img[int(screen_height * 0.08):int(screen_height * 0.12), a:b], True)
+        debug_info += f"OCR screenshot 2 : {temp}.\n"
+        if temp == []:
+            result.append(
+                (ocr_image(processed_img[int(screen_height * 0.08):int(screen_height * 0.12),
+                                         0:int(screen_width * 0.14)])[0], 0))
+        else:
+            result.append(
+                (ocr_image(processed_img[int(screen_height * 0.08):int(screen_height * 0.12),
+                                         0:int(screen_width * 0.14)])[0],
+                 int(temp[0].replace(",", ""))))
+
+        temp = ocr_image(processed_img[int(screen_height * 0.15):int(screen_height * 0.19), a:b], True)
+        debug_info += f"OCR screenshot 3 : {temp}.\n"
+        if temp == []:
+            result.append(
+                (ocr_image(processed_img[int(screen_height * 0.15):int(screen_height * 0.19),
+                                         0:int(screen_width * 0.14)])[0], 0))
+        else:
+            result.append(
+                (ocr_image(processed_img[int(screen_height * 0.15):int(screen_height * 0.19),
+                                         0:int(screen_width * 0.14)])[0],
+                 int(temp[0].replace(",", ""))))
+
+        while time.time() - time_temp < 0.3:
+            time.sleep(0.01)
+
+        pyautogui.mouseUp()
+        pyautogui.moveTo(scroll_on_frame[0], scroll_on_frame[1])
+        pyautogui.mouseDown()
+        for i in range(1, 4):
+            nx = scroll_on_frame[0] + dx * i
+            ny = scroll_on_frame[1] + dy * i
+            pyautogui.moveTo(nx, ny)
+        time_temp = time.time()
+        debug_info += "Scrolling.\n"
+        pyautogui.mouseUp()
+        time.sleep(0.3)
+
+    img = capture_screen(frame)
+    debug_info += "Take alsmot last screenshot. "
+    processed_img = preprocess_image(img)
+    debug_info += "Preprocess almost last screenshot. "
+    temp = ocr_image(processed_img[0:int(screen_height * 0.05), a:b], True)
+    debug_info += f"OCR almost last screenshot 1 : {temp}."
+    if temp == []:
+        result.append(
+            (ocr_image(processed_img[0:int(screen_height * 0.05), 0:int(screen_width * 0.14)])[0], 0))
+    else:
+        result.append(
+            (ocr_image(processed_img[0:int(screen_height * 0.05), 0:int(screen_width * 0.14)])[0],
+             int(temp[0].replace(",", ""))))
+
+    temp = ocr_image(processed_img[int(screen_height * 0.08):int(screen_height * 0.12), a:b], True)
+    debug_info += f"OCR almost last screenshot 2 : {temp}."
+    if temp == []:
+        result.append(
+            (ocr_image(processed_img[int(screen_height * 0.08):int(screen_height * 0.12),
+                                     0:int(screen_width * 0.14)])[0], 0))
+    else:
+        result.append(
+            (ocr_image(processed_img[int(screen_height * 0.08):int(screen_height * 0.12),
+                                     0:int(screen_width * 0.14)])[0],
+             int(temp[0].replace(",", ""))))
+
+    temp = ocr_image(processed_img[int(screen_height * 0.15):int(screen_height * 0.19), a:b], True)
+    debug_info += f"OCR almost last screenshot 3 : {temp}."
+    if temp == []:
+        result.append(
+            (ocr_image(processed_img[int(screen_height * 0.15):int(screen_height * 0.19),
+                                     0:int(screen_width * 0.14)])[0], 0))
+    else:
+        result.append(
+            (ocr_image(processed_img[int(screen_height * 0.15):int(screen_height * 0.19),
+                                     0:int(screen_width * 0.14)])[0],
+             int(temp[0].replace(",", ""))))
+
+    img = capture_screen(last_frame)
+    debug_info += "Take last screenshot. "
+    processed_img = preprocess_image(img)
+    debug_info += "Preprocess last screenshot. "
+    temp = ocr_image(processed_img[0:int(screen_height * 0.05), a:b], True)
+    debug_info += f"OCR last screenshot : {temp}."
+    if temp == []:
+        result.append(
+            (ocr_image(processed_img[0:int(screen_height * 0.05), 0:int(screen_width * 0.14)])[0], 0))
+    else:
+        result.append(
+            (ocr_image(processed_img[0:int(screen_height * 0.05), 0:int(screen_width * 0.14)])[0],
+             int(temp[0].replace(",", ""))))
+
+    debug_info += f"Result : {result}.\n"
+    return list(dict.fromkeys(result))
+
+
+def main():
+    global debug_info, start_pos, stop_flag, stop_flag2, client_id
+    debug_info += "Click on alliance menu.\n"
+    click_on(get_to_menu[0][0], get_to_menu[0][1])
+    time.sleep(0.1)
+    click_on(get_to_menu[0][0], get_to_menu[0][1])
+    time.sleep(1)
+
+    img = capture_screen(screenshot_power_frame)
+    debug_info += "Take power screenshot. "
+    processed_img = preprocess_image(img, treshold=150)
+    debug_info += "Preprocess power screenshot. "
+    res = ocr_image(processed_img)
+    debug_info += f"OCR first screenshot : {res}."
+    if res[0] == 'Power:':
+        power = int(res[1].replace(",", ""))
+    else:
+        power = int(res[0].strip('Power: ').replace(",", ""))
+    debug_info += f"Power: {power}.\n"
+
+    img = capture_screen(screenshot_territory_frame)
+    debug_info += "Take territory screenshot. "
+    processed_img = preprocess_image(img, treshold=150)
+    debug_info += "Preprocess territory screenshot. "
+    territory = int(ocr_image(processed_img)[0])
+    debug_info += f"Territory: {territory}.\n"
+
+    img = capture_screen(screenshot_gifts_level_frame)
+    debug_info += "Take gifts level screenshot. "
+    processed_img = preprocess_image(img, treshold=150)
+    debug_info += "Preprocess gifts level screenshot. "
+    gifts_level = int(ocr_image(processed_img)[0].strip('Level '))
+    debug_info += f"Gifts level: {gifts_level}.\n"
+
+    img = capture_screen(screenshot_members_nb_frame)
+    debug_info += "Take members nb screenshot. "
+    processed_img = preprocess_image(img, treshold=150)
+    debug_info += "Preprocess members nb screenshot. "
+    members_nb = int(ocr_image(processed_img)[0].split('/')[0])
+    members_tot = int(ocr_image(processed_img)[0].split('/')[1])
+    debug_info += f"Members nb: {members_nb}.\n"
+
+    start_pos = None
+    debug_info += "Click on the ranking menu.\n"
+    for x, y in get_to_menu[1:]:
+        click_on(x, y)
+        time.sleep(0.2)
+
+    debug_info += "--------------------\nClick on personal power.\n"
+    click_on(click_on_personal_power[0], click_on_personal_power[1])
+    debug_info += "Scroll through members.\n"
+    powers = scroll_trough_members(members_nb, screenshot_powers_frame,
+                                   screenshot_powers_first_frame,
+                                   screenshot_powers_last_frame, True)
+    if stop_flag:
+        return
+
+    debug_info += "--------------------\nClick on personal merits.\n"
+    click_on(click_on_personal_merits[0], click_on_personal_merits[1])
+    debug_info += "Scroll through members.\n"
+    merits = scroll_trough_members(members_nb, screenshot_frame,
+                                   screenshot_first_frame, screenshot_last_frame, False)
+    if stop_flag:
+        return
+
+    debug_info += "--------------------\nClick on alliance donations.\n"
+    click_on(click_on_alliance_donation[0], click_on_alliance_donation[1])
+    debug_info += "Scroll through members.\n"
+    donations = scroll_trough_members(members_nb, screenshot_frame,
+                                      screenshot_first_frame, screenshot_last_frame, False)
+    if stop_flag:
+        return
+
+    debug_info += "--------------------\nClick on alliance build time.\n"
+    click_on(click_on_build_time[0], click_on_build_time[1])
+    debug_info += "Scroll through members.\n"
+    build_time = scroll_trough_members(members_nb, screenshot_frame,
+                                       screenshot_first_frame, screenshot_last_frame, False)
+    if stop_flag:
+        return
+
+    debug_info += "--------------------\nClick on alliance help.\n"
+    click_on(click_on_alliance_help[0], click_on_alliance_help[1])
+    debug_info += "Scroll through members.\n"
+    helps = scroll_trough_members(members_nb, screenshot_frame,
+                                  screenshot_first_frame, screenshot_last_frame, False)
+    if stop_flag:
+        return
+
+    add_metric(powers, 'power')
+    add_metric(merits, 'merits')
+    add_metric(donations, 'donations')
+    add_metric(build_time, 'build_time')
+    add_metric(helps, 'alliance_help')
+
+    members_list = []
+    for name, stats in members.items():
+        stats['name'] = name
+        members_list.append(stats)
+
+    payload = {
+        "guildStats": {
+            "timestamp": datetime.utcnow().replace(microsecond=0).isoformat() + "Z",
+            "power": power,
+            "territory": territory,
+            "gifts": gifts_level,
+            "members_in": members_nb,
+            "members_total": members_tot
+        },
+        "members": members_list,
+        "client": client_id
+    }
+
+    server_url = server_url_base + "/api/ingest_stats.php"
+    resp = requests.post(server_url, json=payload)
+    debug_info += f"Send stats to server. Here is the payload :\n{payload}.\n"
+
+    if resp.status_code == 201 or resp.status_code == 200:
+        debug_info += "Payload sent !\n"
+    else:
+        debug_info += f"Payload not sent ! Error with code {resp.status_code}. Error : {resp.text}\n"
+        stop_flag2 = True
+    return
+
+
+if __name__ == "__main__":
+    app = App()
+    app.mainloop()
